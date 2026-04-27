@@ -1,43 +1,107 @@
-import { api, fetchCsrfToken } from "@/lib/api";
+import axios from "axios";
+import { setAuthToken, setUserData, validateEmail } from "@/lib/auth-utils";
 
-type loginPayload = {
+type LoginPayload = {
   email: string;
   password: string;
 };
 
-export async function login(payload: loginPayload) {
-  // Step 1: Fetch CSRF token (GET /sanctum/csrf-cookie)
-  // This must be done BEFORE login to get XSRF-TOKEN cookie
-  // Axios will auto convert XSRF-TOKEN cookie to X-XSRF-TOKEN header
-  try {
-    await fetchCsrfToken();
-    console.log("CSRF token fetched, proceeding with login");
-  } catch (error) {
-    console.error("Warning: Failed to fetch CSRF token, but continuing", error);
-  }
+type LoginResponse = {
+  user: {
+    id: number;
+    name: string;
+    email: string;
+    [key: string]: any;
+  };
+  token: string;
+};
 
-  // Step 2: Login with session/cookie auth (POST /login)
-  // Note: baseURL is already /api, so we use /login (not /api/login)
-  // Browser will auto include session cookie in subsequent requests
-  // Axios will also auto-convert XSRF-TOKEN cookie to X-XSRF-TOKEN header
-  const response = await api.post("/login", payload);
-
-  console.log("Login response:", response.data);
-
-  // Laravel Sanctum session-based auth response
-  // Response will contain user data, token is managed via session/cookie
-  const user = response.data?.data?.user;
-
-  if (!user) {
-    console.error("Response structure:", response.data);
-    throw new Error("User data not found in response");
-  }
-
-  // For session-based auth, token is stored in session cookie
-  // We store user data for reference
-  if (typeof window !== "undefined") {
-    localStorage.setItem("user", JSON.stringify(user));
-  }
-
-  return { user };
+function getCookie(name: string): string | null {
+  if (typeof document === "undefined") return null;
+  const value = `; ${document.cookie}`;
+  const parts = value.split(`; ${name}=`);
+  if (parts.length === 2) return parts.pop()?.split(";").shift() || null;
+  return null;
 }
+
+export async function login(payload: LoginPayload): Promise<LoginResponse> {
+  if (!validateEmail(payload.email)) {
+    throw new Error("Email format tidak valid");
+  }
+
+  if (!payload.password || payload.password.length < 1) {
+    throw new Error("Password harus diisi");
+  }
+
+  const baseUrl =
+    process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000/api";
+  const rootUrl = baseUrl.replace("/api", "");
+
+  try {
+    await axios.get(`${rootUrl}/sanctum/csrf-cookie`, {
+      withCredentials: true,
+    });
+  } catch (error) {
+    console.warn("CSRF token fetch failed, continuing...");
+  }
+
+  const csrfToken = getCookie("XSRF-TOKEN");
+
+  const headers: Record<string, string> = {
+    Accept: "application/json",
+    "Content-Type": "application/json",
+  };
+
+  if (csrfToken) {
+    headers["X-XSRF-TOKEN"] = decodeURIComponent(csrfToken);
+  }
+
+  try {
+    const response = await axios.post(
+      `${process.env.NEXT_PUBLIC_API_URL}/login`,
+      payload,
+      {
+        withCredentials: true,
+        headers,
+      },
+    );
+
+    const user = response.data?.data?.user;
+    const token = response.data?.data?.token;
+
+    if (!user || !token) {
+      throw new Error("Respons server tidak valid");
+    }
+
+    // Store credentials using secure utility
+    if (typeof window !== "undefined") {
+      setUserData(user);
+      setAuthToken(token); // Token expires in 24 hours by default
+    }
+
+    return { user, token };
+  } catch (error: any) {
+    // Generic error message for security (don't expose internal details)
+    const status = error.response?.status;
+    const backendMessage = error.response?.data?.message;
+
+    // Map error messages
+    if (status === 401) {
+      throw new Error("Email atau password salah");
+    } else if (status === 422) {
+      throw new Error("Data yang dikirim tidak valid");
+    } else if (status === 429) {
+      throw new Error("Terlalu banyak percobaan login. Coba lagi nanti");
+    } else if (status >= 500) {
+      throw new Error("Server sedang mengalami gangguan. Coba lagi nanti");
+    }
+
+    // For known error messages from backend, show them
+    if (backendMessage && status === 401) {
+      throw new Error(backendMessage);
+    }
+
+    throw new Error("Login gagal. Periksa email dan password Anda");
+  }
+}
+

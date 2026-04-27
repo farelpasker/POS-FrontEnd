@@ -1,30 +1,144 @@
 "use client";
 
 import { login } from "@/features/auth/auth.api";
-import { FormEvent, useState } from "react";
+import { validateEmail } from "@/lib/auth-utils";
+import { FormEvent, useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import Image from "next/image";
+
+const MAX_LOGIN_ATTEMPTS = 5;
+const LOCKOUT_DURATION = 15 * 60 * 1000;
+const LOGIN_ATTEMPTS_KEY = "login_attempts";
+const LOCKOUT_TIME_KEY = "lockout_time";
 
 export default function LoginPage() {
   const router = useRouter();
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+  const [isLoading, setIsLoading] = useState(false);
+  const [isLocked, setIsLocked] = useState(false);
+  const [lockoutTime, setLockoutTime] = useState(0);
+  const [emailError, setEmailError] = useState("");
+
+  useEffect(() => {
+    const storedLockoutTime = localStorage.getItem(LOCKOUT_TIME_KEY);
+    if (storedLockoutTime) {
+      const lockoutTimestamp = parseInt(storedLockoutTime);
+      const now = Date.now();
+
+      if (now < lockoutTimestamp) {
+        setIsLocked(true);
+        setLockoutTime(Math.ceil((lockoutTimestamp - now) / 1000));
+      } else {
+        localStorage.removeItem(LOGIN_ATTEMPTS_KEY);
+        localStorage.removeItem(LOCKOUT_TIME_KEY);
+      }
+    }
+  }, []);
+
+  // Countdown timer for lockout
+  useEffect(() => {
+    if (!isLocked || lockoutTime <= 0) return;
+
+    const timer = setInterval(() => {
+      setLockoutTime((prev) => {
+        if (prev <= 1) {
+          setIsLocked(false);
+          localStorage.removeItem(LOGIN_ATTEMPTS_KEY);
+          localStorage.removeItem(LOCKOUT_TIME_KEY);
+          clearInterval(timer);
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+
+    return () => clearInterval(timer);
+  }, [isLocked, lockoutTime]);
+
+  function validateEmailInput(value: string) {
+    setEmail(value);
+
+    if (!value) {
+      setEmailError("");
+    } else if (!validateEmail(value)) {
+      setEmailError("Format email tidak valid");
+    } else {
+      setEmailError("");
+    }
+  }
+
+  function checkLoginAttempts(): boolean {
+    const attempts = parseInt(localStorage.getItem(LOGIN_ATTEMPTS_KEY) || "0");
+
+    if (attempts >= MAX_LOGIN_ATTEMPTS) {
+      const lockoutTime = Date.now() + LOCKOUT_DURATION;
+      localStorage.setItem(LOCKOUT_TIME_KEY, lockoutTime.toString());
+      setIsLocked(true);
+      setLockoutTime(Math.ceil(LOCKOUT_DURATION / 1000));
+      setError(
+        `Terlalu banyak percobaan login gagal. Akun dikunci selama 15 menit.`,
+      );
+      return false;
+    }
+
+    return true;
+  }
+
+  function incrementLoginAttempts() {
+    const attempts = parseInt(localStorage.getItem(LOGIN_ATTEMPTS_KEY) || "0");
+    localStorage.setItem(LOGIN_ATTEMPTS_KEY, (attempts + 1).toString());
+  }
+
+  function resetLoginAttempts() {
+    localStorage.removeItem(LOGIN_ATTEMPTS_KEY);
+  }
 
   async function handleLogin(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    setError("");
+
+    // Validate input on client
+    if (!email || !validateEmail(email)) {
+      setEmailError("Email tidak valid");
+      return;
+    }
+
+    if (!password) {
+      setError("Password harus diisi");
+      return;
+    }
+
+    if (isLocked) {
+      setError(`Akun terkunci. Coba lagi dalam ${lockoutTime} detik.`);
+      return;
+    }
+
+    if (!checkLoginAttempts()) {
+      return;
+    }
+
+    setIsLoading(true);
 
     try {
       const response = await login({ email, password });
-      // Session-based auth: token is stored in session cookie, not localStorage
-      // Just save user data for reference if needed
-      if (response.user) {
-        localStorage.setItem("user", JSON.stringify(response.user));
+      resetLoginAttempts();
+
+      const roles = response.user?.roles || [];
+
+      if (roles.includes("manager")) {
+        router.push("/dashboard/overviewmanager");
+      } else {
+        router.push("/dashboard/overview");
       }
-      router.push("/dashboard");
-    } catch (error) {
-      console.error("Login failed:", error);
-      alert("Login failed.");
+    } catch (error: any) {
+      incrementLoginAttempts();
+      const errorMessage = error.message || "Login gagal. Coba lagi.";
+      setError(errorMessage);
+    } finally {
+      setIsLoading(false);
     }
   }
 
@@ -67,6 +181,17 @@ export default function LoginPage() {
                 Login to your account to continue!
               </p>
             </div>
+            {error && (
+              <div className="bg-red-50 border border-red-200 rounded-xl p-3 flex items-start gap-3">
+                <div className="text-red-600 font-semibold text-lg mt-0.5">
+                  !
+                </div>
+                <div className="flex flex-col gap-1">
+                  <p className="font-semibold text-red-700">Login Failed</p>
+                  <p className="text-red-600 text-sm">{error}</p>
+                </div>
+              </div>
+            )}
             <div className="flex flex-col gap-4 w-full">
               <label className="group relative">
                 <div className="flex items-center pr-4 absolute transform -translate-y-1/2 top-1/2 left-6 border-r-[1.5px] border-monday-border ">
@@ -83,12 +208,19 @@ export default function LoginPage() {
                 </p>
                 <input
                   required
-                  onChange={(e) => setEmail(e.target.value)}
+                  disabled={isLoading || isLocked}
+                  onChange={(e) => validateEmailInput(e.target.value)}
                   type="email"
                   value={email}
-                  className="appearance-none w-full h-[72px] font-semibold text-lg rounded-3xl border-[1.5px] border-monday-border pl-20 pr-6 pb-[14.5px] pt-[34.5px] placeholder-shown:pt-[14.5px] focus:border-monday-black transition-300"
-                  placeholder="email address"
+                  className={`appearance-none w-full h-[72px] font-semibold text-lg rounded-3xl border-[1.5px] pl-20 pr-6 pb-[14.5px] pt-[34.5px] placeholder-shown:pt-[14.5px] focus:border-monday-black transition-300 disabled:opacity-50 disabled:cursor-not-allowed ${
+                    emailError
+                      ? "border-red-500 focus:border-red-600"
+                      : "border-monday-border"
+                  }`}
                 />
+                {emailError && (
+                  <p className="text-red-600 text-xs mt-1 ml-2">{emailError}</p>
+                )}
               </label>
               <label className="group relative">
                 <div className="flex items-center pr-4 absolute transform -translate-y-1/2 top-1/2 left-6 border-r-[1.5px] border-monday-border ">
@@ -107,9 +239,10 @@ export default function LoginPage() {
                   id="passwordInput"
                   type="password"
                   required
+                  disabled={isLoading || isLocked}
                   onChange={(e) => setPassword(e.target.value)}
                   value={password}
-                  className="appearance-none w-full h-[72px] font-semibold text-lg rounded-3xl border-[1.5px] border-monday-border pl-20 pr-16 pb-[14.5px] pt-[34.5px] placeholder-shown:pt-[14.5px] focus:border-monday-black transition-300 tracking-[0.3em]"
+                  className="appearance-none w-full h-[72px] font-semibold text-lg rounded-3xl border-[1.5px] border-monday-border pl-20 pr-16 pb-[14.5px] pt-[34.5px] placeholder-shown:pt-[14.5px] focus:border-monday-black transition-300 tracking-[0.3em] disabled:opacity-50 disabled:cursor-not-allowed"
                   placeholder=""
                 />
                 <button
@@ -136,8 +269,16 @@ export default function LoginPage() {
                 </a>
               </p>
             </div>
-            <button type="submit" className="btn btn-primary w-full font-bold">
-              Sign In
+            <button
+              type="submit"
+              disabled={isLoading || isLocked}
+              className="btn btn-primary w-full font-bold disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              {isLocked
+                ? `Locked ${lockoutTime}s`
+                : isLoading
+                  ? "Signing in..."
+                  : "Sign In"}
             </button>
           </div>
         </form>
