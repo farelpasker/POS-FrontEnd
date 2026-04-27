@@ -129,9 +129,11 @@ export default function LoginPage() {
       const roles = response.user?.roles || [];
 
       if (roles.includes("manager")) {
-        router.push("/dashboard/overviewmanager");
+        router.push("/overviewmanager");
+        return;
       } else {
-        router.push("/dashboard/overview");
+        router.push("/overview");
+        return;
       }
     } catch (error: any) {
       incrementLoginAttempts();
